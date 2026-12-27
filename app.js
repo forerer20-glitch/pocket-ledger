@@ -339,7 +339,7 @@ function drawTxnForm(isEdit) {
   const types = [['expense', '支出'], ['income', '收入'], ['transfer', '轉帳／繳卡費']];
   let h = sheetHead(isEdit ? '修改紀錄' : '記一筆');
   h += `<div class="seg">${types.map(([k, v]) => `<button data-act="ftype" data-v="${k}" class="${F.type === k ? 'on' : ''}">${v}</button>`).join('')}</div>`;
-  h += `<input class="amt" id="fAmount" inputmode="numeric" pattern="[0-9]*" placeholder="0" value="${esc(F.amount)}">`;
+  h += `<input class="amt" id="fAmount" inputmode="decimal" placeholder="0" value="${esc(F.amount)}">`;
   if (F.type !== 'transfer') {
     h += `<label class="f">分類</label><div class="chips">${S.settings.categories[F.type].map((c) => `<button data-act="fcat" data-v="${esc(c)}" class="${F.category === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>`;
     h += `<label class="f">項目</label><input id="fItem" placeholder="例如：午餐、捷運" value="${esc(F.item)}">`;
@@ -415,7 +415,7 @@ function fixedForm(id) {
   const f = S.fixed.find((x) => x.id === id) || { name: '', amount: '', day: 1, category: '固定', account: (liveAccounts()[0] || {}).id, active: true };
   openSheet(`${sheetHead(id ? '修改固定支出' : '新增固定支出')}
     <label class="f">名稱</label><input id="xName" value="${esc(f.name)}" placeholder="例如：房租">
-    <div class="two"><div><label class="f">金額</label><input id="xAmt" inputmode="numeric" value="${esc(f.amount)}"></div>
+    <div class="two"><div><label class="f">金額</label><input id="xAmt" inputmode="decimal" value="${esc(f.amount)}"></div>
     <div><label class="f">每月幾號</label><input id="xDay" type="number" min="1" max="31" value="${f.day}"></div></div>
     <div class="two"><div><label class="f">分類</label><select id="xCat">${categoryOptions('expense', f.category)}</select></div>
     <div><label class="f">從哪裡付</label><select id="xAcc">${accountOptions(f.account)}</select></div></div>
@@ -427,7 +427,7 @@ function planForm(id) {
   const p = S.plans.find((x) => x.id === id) || { name: '', amount: '', date: today(), category: '其他', account: (liveAccounts()[0] || {}).id };
   openSheet(`${sheetHead(id ? '修改預計支出' : '新增預計支出')}
     <label class="f">名稱</label><input id="xName" value="${esc(p.name)}" placeholder="例如：牙齒第 3 期">
-    <div class="two"><div><label class="f">金額</label><input id="xAmt" inputmode="numeric" value="${esc(p.amount)}"></div>
+    <div class="two"><div><label class="f">金額</label><input id="xAmt" inputmode="decimal" value="${esc(p.amount)}"></div>
     <div><label class="f">預計日期</label><input id="xDate" type="date" value="${p.date}"></div></div>
     <div class="two"><div><label class="f">分類</label><select id="xCat">${categoryOptions('expense', p.category)}</select></div>
     <div><label class="f">從哪裡付</label><select id="xAcc">${accountOptions(p.account)}</select></div></div>
@@ -440,14 +440,14 @@ function goalForm(id) {
   let contrib = '';
   if (id && !g.linkAccount) {
     contrib = `<div class="card" style="margin-top:12px"><h2>存入紀錄<small>合計 ${fmt(goalProgress(g))}</small></h2>
-      <div class="two"><input id="cAmt" inputmode="numeric" placeholder="金額（領出填負數）"><input id="cDate" type="date" value="${today()}"></div>
-      <button class="btn sm sec" style="margin-top:6px" data-act="goalAdd" data-id="${id}">＋ 記一筆存入</button>
+      <div class="two"><input id="cAmt" inputmode="decimal" placeholder="金額"><input id="cDate" type="date" value="${today()}"></div>
+      <button class="btn sm sec" style="margin-top:6px" data-act="goalAdd" data-id="${id}">＋ 記一筆存入</button> <button class="btn sm danger" style="margin-top:6px" data-act="goalAdd" data-id="${id}" data-sign="-1">－ 記一筆領出</button>
       ${[...g.contributions].reverse().map((c, i) => `<div class="row"><div class="l">${c.date.replace(/-/g, '/')}</div><div class="r">${fmt(num(c.amount))} <button class="btn sm danger" data-act="goalDelC" data-id="${id}" data-i="${g.contributions.length - 1 - i}">刪</button></div></div>`).join('')}</div>`;
   }
   openSheet(`${sheetHead(id ? '修改目標' : '新增目標')}
     <label class="f">名稱</label><input id="xName" value="${esc(g.name)}" placeholder="例如：第一桶金、ETF">
     <div class="two"><div><label class="f">類型</label><select id="xType">${types.map((t) => `<option ${t === g.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-    <div><label class="f">目標金額</label><input id="xAmt" inputmode="numeric" value="${esc(g.target)}"></div></div>
+    <div><label class="f">目標金額</label><input id="xAmt" inputmode="decimal" value="${esc(g.target)}"></div></div>
     <label class="f">期限（可不填）</label><input id="xDate" type="date" value="${g.deadline || ''}">
     <label class="f">進度怎麼算</label><select id="xLink"><option value="">我自己記存入金額</option>${accountOptions(g.linkAccount, (a) => a.kind !== 'card').replace(/<option value="/g, '<option value="').replace(/>([^<]+)<\/option>/g, '>看「$1」的帳戶餘額</option>')}</select>
     <button class="btn full" data-act="goalSave" data-id="${id || ''}">儲存</button>
@@ -482,7 +482,7 @@ function accountSheet(id) {
     h += `<div class="card"><div class="muted">帳上餘額</div><div class="big">${fmtCur(b, curOf(a))}</div>${isForeign(a) ? `<div class="muted">${balanceTwd(a) == null ? '尚無匯率' : `≈ ${fmt(balanceTwd(a))}（${fxDate()} 匯率 1 ${curOf(a)} = ${twdPer(curOf(a)).toFixed(4)} 台幣）`}</div>` : ''}</div>`;
   }
   h += `<div class="card"><h2>對帳</h2><div class="muted">${a.kind === 'card' ? '輸入銀行 APP 顯示的未繳金額' : '輸入銀行 APP（或錢包）的實際餘額'}，看帳有沒有對上。</div>
-    <div class="two" style="margin-top:6px"><input id="rActual" inputmode="numeric" placeholder="實際金額"><button class="btn" data-act="recon" data-id="${id}">核對</button></div><div id="rOut"></div></div>`;
+    <div class="two" style="margin-top:6px"><input id="rActual" inputmode="decimal" placeholder="實際金額"><button class="btn" data-act="recon" data-id="${id}">核對</button></div><div id="rOut"></div></div>`;
   h += `<div class="card"><h2>最近紀錄</h2>${recent.length ? recent.map((t) => {
     const out = (a.kind === 'card') ? (t.type === 'expense' || (t.type === 'transfer' && t.account === id)) : (t.type === 'expense' || (t.type === 'transfer' && t.account === id));
     return `<div class="row tap" data-act="edit" data-id="${t.id}"><div class="l"><div class="t">${esc(t.item || t.category || '轉帳')}</div><div class="muted">${md(t.date)}</div></div><div class="r ${out ? 'neg' : 'pos'}">${out ? (a.kind === 'card' ? '+' : '-') : (a.kind === 'card' ? '-' : '+')}${fmtCur(sideAmt(t, a), curOf(a))}</div></div>`;
@@ -494,10 +494,11 @@ function doRecon(id) {
   if ($('#rActual').value === '') return toast('請輸入實際金額');
   const diff = actual - book;
   a.lastRecon = { date: today(), actual, book }; save();
-  if (Math.round(diff) === 0) { $('#rOut').innerHTML = `<p class="pos">✓ 對上了，帳上 ${fmt(book)}。</p>`; return; }
+  const c = curOf(a), f = (n) => fmtCur(n, c);
+  if (Math.abs(diff) < (isForeign(a) ? 0.005 : 0.5)) { $('#rOut').innerHTML = `<p class="pos">✓ 對上了，帳上 ${f(book)}。</p>`; return; }
   const what = a.kind === 'card' ? (diff > 0 ? '實際多欠，可能有刷卡沒記' : '實際少欠，可能有退款或繳款沒記') : (diff > 0 ? '實際比帳上多，可能有收入沒記' : '實際比帳上少，可能有支出沒記');
-  $('#rOut').innerHTML = `<p>帳上 ${fmt(book)}，實際 ${fmt(actual)}，差 <b class="neg">${fmt(diff)}</b>。${what}。</p>
-    <button class="btn sm sec" data-act="reconFix" data-id="${id}" data-diff="${diff}">先補一筆「對帳差額」讓帳對上</button>`;
+  $('#rOut').innerHTML = `<p>帳上 ${f(book)}，實際 ${f(actual)}，差 <b class="neg">${f(diff)}</b>。${what}。</p>
+    <button class="btn sm sec" data-act="reconFix" data-id="${id}" data-diff="${Math.round(diff * 100) / 100}">先補一筆「對帳差額」讓帳對上</button>`;
 }
 function reconFix(id, diff) {
   const a = acc(id);
@@ -526,7 +527,7 @@ function viewSettings() {
     </div>${S.accounts.some(isForeign) ? `<div class="card"><h2>外幣匯率</h2><div class="muted">${S.settings.fx ? `目前用 ${fxDate()} 的匯率（每天更新一次，APP 打開時自動抓）` : '尚未取得匯率'}。只向匯率網站查匯率，不會送出您的帳戶或金額。<br>資料來源：<a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates By Exchange Rate API</a></div><button class="btn full sec" data-act="fxRefresh">立即更新匯率</button></div>` : ''}<div class="card"><h2>其他</h2>
     <div class="muted" id="persistInfo">儲存狀態檢查中…</div>
     <button class="btn full danger" data-act="wipe">清除這支手機上的全部資料</button>
-    <div class="muted" style="margin-top:8px">口袋帳本 v1.2・資料 ${S.txns.length} 筆</div></div>`;
+    <div class="muted" style="margin-top:8px">口袋帳本 v1.3・資料 ${S.txns.length} 筆</div></div>`;
   setTimeout(showPersist, 0);
   return h;
 }
@@ -546,12 +547,12 @@ function accForm(id, kind) {
     ${isCard ? `<div class="two"><div><label class="f">結單日（每月）</label><input id="xS" type="number" min="1" max="31" value="${a.statementDay}"></div>
       <div><label class="f">扣款日（每月）</label><input id="xD" type="number" min="1" max="31" value="${a.dueDay}"></div></div>
       <label class="f">從哪個帳戶扣款</label><select id="xPay"><option value="">（不指定）</option>${accountOptions(a.payFrom, (x) => x.kind !== 'card')}</select>
-      <label class="f">開始用 APP 時，已出帳還沒扣款的帳單金額</label><input id="xOpen" inputmode="numeric" value="${esc(id ? (a.opening || 0) : '')}" placeholder="0">
+      <label class="f">開始用 APP 時，已出帳還沒扣款的帳單金額</label><input id="xOpen" inputmode="decimal" value="${esc(id ? (a.opening || 0) : '')}" placeholder="0">
       <div class="muted">這一期還沒結單的刷卡，請一筆一筆用「記帳」記在這張卡上。</div>`
     : `<label class="f">幣別</label><select id="xCur">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${curOf(a) === c ? 'selected' : ''}>${n}（${c}）</option>`).join('')}</select>
       <div class="muted">外幣帳戶：期初和之後每筆都用原幣填，首頁自動換成台幣。</div>
       <label class="f">類型</label><select id="xKind"><option value="bank" ${a.kind === 'bank' ? 'selected' : ''}>銀行帳戶</option><option value="cash" ${a.kind === 'cash' ? 'selected' : ''}>現金</option></select>
-      <label class="f">期初餘額（開始用 APP 那天的餘額）</label><input id="xOpen" inputmode="numeric" value="${esc(a.opening)}">`}
+      <label class="f">期初餘額（開始用 APP 那天的餘額）</label><input id="xOpen" inputmode="decimal" value="${esc(a.opening)}">`}
     ${!isCard ? `<label class="f"><input type="checkbox" id="xExcl" style="width:auto" ${a.excludeTotal ? 'checked' : ''}> 不計入帳戶合計（例如外幣帳戶）</label>` : ''}
     ${id ? `<label class="f"><input type="checkbox" id="xArch" style="width:auto" ${a.archived ? 'checked' : ''}> 停用（不再顯示，舊紀錄保留）</label>` : ''}
     <button class="btn full" data-act="accSave" data-id="${id || ''}" data-kind="${a.kind}">儲存</button>
@@ -578,7 +579,7 @@ function accSave(id, kind) {
 function budgetForm() {
   const cats = S.settings.categories.expense;
   openSheet(`${sheetHead('每月預算')}<div class="muted">只填要控管的分類，0 或空白就不顯示。</div>
-    ${cats.map((c) => `<label class="f">${esc(c)}</label><input data-bud="${esc(c)}" inputmode="numeric" value="${esc(S.settings.budgets[c] || '')}">`).join('')}
+    ${cats.map((c) => `<label class="f">${esc(c)}</label><input data-bud="${esc(c)}" inputmode="decimal" value="${esc(S.settings.budgets[c] || '')}">`).join('')}
     <button class="btn full" data-act="budgetSave">儲存</button>`);
 }
 
@@ -679,7 +680,7 @@ document.addEventListener('click', (e) => {
       save(); closeSheet(); render(); toast('已儲存');
     },
     goalDel: () => { if (!confirm('刪除這個目標？')) return; S.goals = S.goals.filter((x) => x.id !== id); save(); closeSheet(); render(); },
-    goalAdd: () => { const g = S.goals.find((x) => x.id === id), amount = num($('#cAmt').value); if (!amount) return toast('請輸入金額'); g.contributions.push({ date: $('#cDate').value || today(), amount }); save(); goalForm(id); render(); },
+    goalAdd: () => { const g = S.goals.find((x) => x.id === id), amount = num($('#cAmt').value); if (!amount) return toast('請輸入金額'); g.contributions.push({ date: $('#cDate').value || today(), amount: Math.abs(amount) * (el.dataset.sign === '-1' ? -1 : 1) }); save(); goalForm(id); render(); },
     goalDelC: () => { const g = S.goals.find((x) => x.id === id); g.contributions.splice(Number(el.dataset.i), 1); save(); goalForm(id); render(); },
     accForm: () => accForm(id, el.dataset.kind),
     accSave: () => accSave(id, el.dataset.kind),

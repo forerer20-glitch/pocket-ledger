@@ -1,5 +1,5 @@
 /* 離線快取：APP 檔案存在手機裡，沒網路也能記帳。改版時把 VERSION 加一。 */
-const VERSION = 'pocket-ledger-v4';
+const VERSION = 'pocket-ledger-v5';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './vendor/xlsx.full.min.js', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
