@@ -51,18 +51,67 @@ function normalize(d) {
   const s = { ...e, ...d, settings: { ...e.settings, ...(d.settings || {}) } };
   for (const k of ['accounts', 'txns', 'fixed', 'plans', 'goals']) if (!Array.isArray(s[k])) s[k] = [];
   s.goals.forEach((g) => { if (!Array.isArray(g.contributions)) g.contributions = []; });
+  // 一次性升級（2026-12-27 主公決定）：外幣改成換算後計入合計，原本設成「不計入」的美金帳戶改為計入
+  s.settings.migrations = s.settings.migrations || {};
+  if (!s.settings.migrations.fxIncluded) {
+    s.accounts.forEach((a) => { if (a.excludeTotal && /美金|美元|USD/i.test(a.name)) a.excludeTotal = false; });
+    s.settings.migrations.fxIncluded = true;
+  }
   return s;
 }
 function save() { localStorage.setItem(STORE_KEY, JSON.stringify(S)); }
 const acc = (id) => S.accounts.find((a) => a.id === id);
 const liveAccounts = (kind) => S.accounts.filter((a) => !a.archived && (!kind || (kind === 'money' ? a.kind !== 'card' : a.kind === kind)));
 
+/* ---------- 外幣 ----------
+   外幣帳戶的期初與每筆紀錄都用原幣記；合計時用匯率換成台幣。
+   匯率來源：ExchangeRate-API 免費版（open.er-api.com，每天更新一次，免金鑰）。只送出「TWD」這個查詢，不送任何帳戶或金額。 */
+const FX_URL = 'https://open.er-api.com/v6/latest/TWD';
+const FX_REFRESH_MS = 6 * 3600 * 1000;
+const CURRENCIES = [['TWD', '台幣'], ['USD', '美元'], ['JPY', '日圓'], ['EUR', '歐元'], ['CNY', '人民幣'], ['HKD', '港幣'], ['GBP', '英鎊'], ['AUD', '澳幣'], ['SGD', '新加坡幣'], ['KRW', '韓元']];
+const curOf = (a) => (a && a.currency) || 'TWD';
+const isForeign = (a) => curOf(a) !== 'TWD';
+/* 1 單位外幣＝幾台幣；沒有匯率回傳 null */
+function twdPer(cur) {
+  if (cur === 'TWD') return 1;
+  const r = S.settings.fx && S.settings.fx.rates && S.settings.fx.rates[cur];
+  return r ? 1 / r : null;
+}
+const toTwd = (amt, cur) => { const k = twdPer(cur); return k == null ? null : amt * k; };
+/* 帳戶餘額換成台幣（算合計用）；外幣沒匯率時回傳 null */
+const balanceTwd = (a) => toTwd(balance(a), curOf(a));
+/* 一筆紀錄在 a 帳戶那一邊的金額（跨幣別轉帳，轉入方用 toAmount） */
+const sideAmt = (t, a) => (t.type === 'transfer' && t.to === a.id && t.toAmount != null ? num(t.toAmount) : num(t.amount));
+/* 一筆紀錄的台幣金額（算預算、月收支用） */
+const txnTwd = (t) => { const v = toTwd(num(t.amount), curOf(acc(t.account))); return v == null ? 0 : v; };
+function fmtCur(n, cur) {
+  if (cur === 'TWD' || !cur) return fmt(n);
+  const dp = cur === 'JPY' || cur === 'KRW' ? 0 : 2;
+  return (n < 0 ? '-' : '') + cur + ' ' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+}
+const fxDate = () => (S.settings.fx && S.settings.fx.updated ? md(ymd(new Date(S.settings.fx.updated * 1000))) : '');
+async function refreshFx(force) {
+  if (!S.accounts.some((a) => isForeign(a) && !a.archived)) return;
+  const fx = S.settings.fx;
+  if (!force && fx && Date.now() - (fx.fetchedAt || 0) < FX_REFRESH_MS) return;
+  try {
+    const r = await fetch(FX_URL, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const d = await r.json();
+    if (d.result !== 'success' || !d.rates || !d.rates.USD) throw new Error('bad response');
+    S.settings.fx = { rates: d.rates, updated: d.time_last_update_unix, fetchedAt: Date.now() };
+    save(); render();
+  } catch (e) {
+    console.warn('匯率更新失敗，沿用上次匯率', e);
+    if (force) toast(fx ? `連不上匯率網站，沿用 ${fxDate()} 的匯率` : '連不上匯率網站，稍後再試');
+  }
+}
+
 /* 帳戶餘額。銀行／現金：期初＋收入−支出−轉出＋轉入。信用卡：未繳金額＝刷卡−退款−繳款。 */
 function balance(a, until) {
   let b = num(a.opening); // 信用卡的 opening＝開始使用時尚未繳的帳單
   for (const t of S.txns) {
     if (until && t.date > until) continue;
-    const amt = num(t.amount);
+    const amt = sideAmt(t, a);
     if (a.kind === 'card') {
       if (t.account === a.id && t.type === 'expense') b += amt;
       if (t.account === a.id && t.type === 'income') b -= amt;
@@ -101,7 +150,7 @@ function cardCycle(card, ref = today()) {
 const budgetCats = (cat) => [cat, ...((S.settings.budgetIncludes || {})[cat] || [])];
 function monthSpend(cat, mk = monthKey(today())) {
   const cats = budgetCats(cat);
-  return S.txns.filter((t) => t.type === 'expense' && cats.includes(t.category) && monthKey(t.date) === mk).reduce((s, t) => s + num(t.amount), 0);
+  return S.txns.filter((t) => t.type === 'expense' && cats.includes(t.category) && monthKey(t.date) === mk).reduce((s, t) => s + txnTwd(t), 0);
 }
 function fixedDoneThisMonth(f, mk = monthKey(today())) { return S.txns.some((t) => t.fixedId === f.id && monthKey(t.date) === mk); }
 function goalProgress(g) {
@@ -158,7 +207,10 @@ const sheetHead = (t) => `<h3>${esc(t)}<button data-act="close">✕</button></h3
 /* ---------- 首頁 ---------- */
 function viewHome() {
   const money = liveAccounts('money'), cards = liveAccounts('card');
-  const cash = money.filter((a) => !a.excludeTotal).reduce((s, a) => s + balance(a), 0);
+  const counted = money.filter((a) => !a.excludeTotal);
+  const noRate = counted.filter((a) => balanceTwd(a) == null);
+  const cash = counted.reduce((s, a) => s + (balanceTwd(a) || 0), 0);
+  const hasFx = money.some(isForeign);
   const owed = cards.reduce((s, a) => s + balance(a), 0);
   const up = upcoming(31);
   const due = up.reduce((s, u) => s + u.amount, 0);
@@ -177,7 +229,13 @@ function viewHome() {
     <div class="muted">扣掉卡費與要付的，可動用約 <b class="${cash - due < 0 ? 'neg' : ''}">${fmt(cash - due)}</b></div></div>`;
 
   h += `<div class="card"><h2>各帳戶餘額<small>點帳戶可對帳</small></h2>`;
-  for (const a of money) h += `<div class="row tap" data-act="account" data-id="${a.id}"><div class="l"><div class="t">${esc(a.name)}${a.excludeTotal ? '<span class="tag">不計入合計</span>' : ''}</div></div><div class="r ${balance(a) < 0 ? 'neg' : ''}">${fmt(balance(a))}</div></div>`;
+  for (const a of money) {
+    const b = balance(a), bt = balanceTwd(a);
+    const right = isForeign(a) ? `${fmtCur(b, curOf(a))}<div class="muted">${bt == null ? '尚無匯率' : '≈ ' + fmt(bt)}</div>` : fmt(b);
+    h += `<div class="row tap" data-act="account" data-id="${a.id}"><div class="l"><div class="t">${esc(a.name)}${a.excludeTotal ? '<span class="tag">不計入合計</span>' : ''}</div></div><div class="r ${b < 0 ? 'neg' : ''}">${right}</div></div>`;
+  }
+  if (hasFx) h += `<div class="muted" style="margin-top:6px">${S.settings.fx ? `外幣按 ${fxDate()} 匯率換算` : '外幣匯率尚未取得'}・<a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates By Exchange Rate API</a></div>`;
+  if (noRate.length) h += `<div class="muted neg">還沒有匯率，${noRate.map((a) => esc(a.name)).join('、')} 暫時沒算進合計</div>`;
   if (!money.length) h += `<div class="empty">尚未設定帳戶</div>`;
   h += `</div>`;
 
@@ -241,8 +299,8 @@ let LIST_MONTH = monthKey(today());
 function viewList() {
   const [y, m] = LIST_MONTH.split('-').map(Number);
   const items = S.txns.filter((t) => monthKey(t.date) === LIST_MONTH).sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
-  const inc = items.filter((t) => t.type === 'income').reduce((s, t) => s + num(t.amount), 0);
-  const exp = items.filter((t) => t.type === 'expense').reduce((s, t) => s + num(t.amount), 0);
+  const inc = items.filter((t) => t.type === 'income').reduce((s, t) => s + txnTwd(t), 0);
+  const exp = items.filter((t) => t.type === 'expense').reduce((s, t) => s + txnTwd(t), 0);
   let h = `<div class="card"><div class="row" style="border:0"><button class="btn sm sec" data-act="month" data-d="-1">‹</button>
     <b>${y} 年 ${m} 月</b><button class="btn sm sec" data-act="month" data-d="1">›</button></div>
     <div class="two"><div><div class="muted">收入</div><b class="pos">${fmt(inc)}</b></div><div><div class="muted">支出</div><b class="neg">${fmt(exp)}</b></div><div><div class="muted">結餘</div><b>${fmt(inc - exp)}</b></div></div></div>`;
@@ -256,7 +314,7 @@ function viewList() {
     const title = t.type === 'transfer' ? `${a ? a.name : '?'} → ${to ? to.name : '?'}` : (t.item || t.category);
     const sub = t.type === 'transfer' ? (t.item || '轉帳') : `${t.category}${a ? '・' + a.name : ''}`;
     h += `<div class="row tap" data-act="edit" data-id="${t.id}"><div class="l"><div class="t">${esc(title)}</div><div class="muted">${esc(sub)}${t.note ? '・' + esc(t.note) : ''}</div></div>
-      <div class="r ${sign}">${t.type === 'expense' ? '-' : t.type === 'income' ? '+' : ''}${fmt(num(t.amount))}</div></div>`;
+      <div class="r ${sign}">${t.type === 'expense' ? '-' : t.type === 'income' ? '+' : ''}${fmtCur(num(t.amount), curOf(a))}${t.type === 'transfer' && t.toAmount != null ? `<div class="muted">→ ${fmtCur(num(t.toAmount), curOf(to))}</div>` : ''}</div></div>`;
   }
   return h + `</div>`;
 }
@@ -289,6 +347,7 @@ function drawTxnForm(isEdit) {
   } else {
     h += `<div class="two"><div><label class="f">從</label><select id="fAccount">${accountOptions(F.account)}</select></div>
       <div><label class="f">到（繳卡費選信用卡）</label><select id="fTo">${accountOptions(F.to)}</select></div></div>`;
+    h += `<div id="fToAmtBox" class="${curOf(acc(F.account)) !== curOf(acc(F.to)) ? '' : 'hidden'}"><label class="f">轉入金額（換匯：上面填轉出的原幣金額，這裡填轉入帳戶收到的金額）</label><input id="fToAmt" inputmode="decimal" value="${esc(F.toAmount ?? '')}"></div>`;
     h += `<label class="f">說明</label><input id="fItem" placeholder="例如：繳卡費、轉房租" value="${esc(F.item)}">`;
   }
   h += `<div class="two"><div><label class="f">日期</label><input type="date" id="fDate" value="${F.date}"></div><div><label class="f">備註</label><input id="fNote" value="${esc(F.note)}"></div></div>`;
@@ -300,6 +359,7 @@ function drawTxnForm(isEdit) {
 function readTxnForm() {
   F.amount = $('#fAmount').value; F.item = $('#fItem').value.trim(); F.date = $('#fDate').value || today();
   F.note = $('#fNote').value.trim(); F.account = $('#fAccount').value; if ($('#fTo')) F.to = $('#fTo').value;
+  F.toAmount = $('#fToAmt') && $('#fToAmt').value !== '' ? $('#fToAmt').value : null;
 }
 function saveTxn() {
   readTxnForm();
@@ -308,6 +368,9 @@ function saveTxn() {
   if (!F.account) return toast('請先到設定新增帳戶');
   if (F.type === 'transfer' && (!F.to || F.to === F.account)) return toast('轉入、轉出要選不同帳戶');
   const t = { ...F, amount };
+  const cross = t.type === 'transfer' && curOf(acc(t.account)) !== curOf(acc(t.to));
+  if (cross && !(num(t.toAmount) > 0)) return toast('換匯請填轉入金額');
+  if (cross) t.toAmount = num(t.toAmount); else delete t.toAmount;
   if (t.type !== 'transfer') delete t.to;
   const i = S.txns.findIndex((x) => x.id === t.id);
   if (i >= 0) S.txns[i] = t; else { t.id = uid(); t.ts = Date.now(); S.txns.push(t); }
@@ -416,13 +479,13 @@ function accountSheet(id) {
       <div class="muted">結單日每月 ${a.statementDay} 日、扣款日每月 ${a.dueDay} 日<br>上次結單 ${md(cy.last)}：帳單 ${fmt(cy.bill)}，尚未繳 ${fmt(cy.billLeft)}（${md(cy.due)} 扣款）<br>本期已刷 ${fmt(cy.cycleSpend)}，${md(cy.next)} 結單</div>
       ${cy.billLeft > 0 ? `<button class="btn full sec" data-act="pay-card" data-id="${id}">記錄繳卡費 ${fmt(cy.billLeft)}</button>` : ''}</div>`;
   } else {
-    h += `<div class="card"><div class="muted">帳上餘額</div><div class="big">${fmt(b)}</div></div>`;
+    h += `<div class="card"><div class="muted">帳上餘額</div><div class="big">${fmtCur(b, curOf(a))}</div>${isForeign(a) ? `<div class="muted">${balanceTwd(a) == null ? '尚無匯率' : `≈ ${fmt(balanceTwd(a))}（${fxDate()} 匯率 1 ${curOf(a)} = ${twdPer(curOf(a)).toFixed(4)} 台幣）`}</div>` : ''}</div>`;
   }
   h += `<div class="card"><h2>對帳</h2><div class="muted">${a.kind === 'card' ? '輸入銀行 APP 顯示的未繳金額' : '輸入銀行 APP（或錢包）的實際餘額'}，看帳有沒有對上。</div>
     <div class="two" style="margin-top:6px"><input id="rActual" inputmode="numeric" placeholder="實際金額"><button class="btn" data-act="recon" data-id="${id}">核對</button></div><div id="rOut"></div></div>`;
   h += `<div class="card"><h2>最近紀錄</h2>${recent.length ? recent.map((t) => {
     const out = (a.kind === 'card') ? (t.type === 'expense' || (t.type === 'transfer' && t.account === id)) : (t.type === 'expense' || (t.type === 'transfer' && t.account === id));
-    return `<div class="row tap" data-act="edit" data-id="${t.id}"><div class="l"><div class="t">${esc(t.item || t.category || '轉帳')}</div><div class="muted">${md(t.date)}</div></div><div class="r ${out ? 'neg' : 'pos'}">${out ? (a.kind === 'card' ? '+' : '-') : (a.kind === 'card' ? '-' : '+')}${fmt(num(t.amount))}</div></div>`;
+    return `<div class="row tap" data-act="edit" data-id="${t.id}"><div class="l"><div class="t">${esc(t.item || t.category || '轉帳')}</div><div class="muted">${md(t.date)}</div></div><div class="r ${out ? 'neg' : 'pos'}">${out ? (a.kind === 'card' ? '+' : '-') : (a.kind === 'card' ? '-' : '+')}${fmtCur(sideAmt(t, a), curOf(a))}</div></div>`;
   }).join('') : '<div class="empty">沒有紀錄</div>'}</div>`;
   openSheet(h);
 }
@@ -460,10 +523,10 @@ function viewSettings() {
     <button class="btn full" data-act="backup">匯出 Excel 備份</button>
     <button class="btn full sec" data-act="restore">從 Excel 還原</button>
     <input type="file" id="restoreFile" accept=".xlsx" style="display:none">
-    </div><div class="card"><h2>其他</h2>
+    </div>${S.accounts.some(isForeign) ? `<div class="card"><h2>外幣匯率</h2><div class="muted">${S.settings.fx ? `目前用 ${fxDate()} 的匯率（每天更新一次，APP 打開時自動抓）` : '尚未取得匯率'}。只向匯率網站查匯率，不會送出您的帳戶或金額。<br>資料來源：<a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates By Exchange Rate API</a></div><button class="btn full sec" data-act="fxRefresh">立即更新匯率</button></div>` : ''}<div class="card"><h2>其他</h2>
     <div class="muted" id="persistInfo">儲存狀態檢查中…</div>
     <button class="btn full danger" data-act="wipe">清除這支手機上的全部資料</button>
-    <div class="muted" style="margin-top:8px">口袋帳本 v1.1・資料 ${S.txns.length} 筆</div></div>`;
+    <div class="muted" style="margin-top:8px">口袋帳本 v1.2・資料 ${S.txns.length} 筆</div></div>`;
   setTimeout(showPersist, 0);
   return h;
 }
@@ -485,7 +548,9 @@ function accForm(id, kind) {
       <label class="f">從哪個帳戶扣款</label><select id="xPay"><option value="">（不指定）</option>${accountOptions(a.payFrom, (x) => x.kind !== 'card')}</select>
       <label class="f">開始用 APP 時，已出帳還沒扣款的帳單金額</label><input id="xOpen" inputmode="numeric" value="${esc(id ? (a.opening || 0) : '')}" placeholder="0">
       <div class="muted">這一期還沒結單的刷卡，請一筆一筆用「記帳」記在這張卡上。</div>`
-    : `<label class="f">類型</label><select id="xKind"><option value="bank" ${a.kind === 'bank' ? 'selected' : ''}>銀行帳戶</option><option value="cash" ${a.kind === 'cash' ? 'selected' : ''}>現金</option></select>
+    : `<label class="f">幣別</label><select id="xCur">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${curOf(a) === c ? 'selected' : ''}>${n}（${c}）</option>`).join('')}</select>
+      <div class="muted">外幣帳戶：期初和之後每筆都用原幣填，首頁自動換成台幣。</div>
+      <label class="f">類型</label><select id="xKind"><option value="bank" ${a.kind === 'bank' ? 'selected' : ''}>銀行帳戶</option><option value="cash" ${a.kind === 'cash' ? 'selected' : ''}>現金</option></select>
       <label class="f">期初餘額（開始用 APP 那天的餘額）</label><input id="xOpen" inputmode="numeric" value="${esc(a.opening)}">`}
     ${!isCard ? `<label class="f"><input type="checkbox" id="xExcl" style="width:auto" ${a.excludeTotal ? 'checked' : ''}> 不計入帳戶合計（例如外幣帳戶）</label>` : ''}
     ${id ? `<label class="f"><input type="checkbox" id="xArch" style="width:auto" ${a.archived ? 'checked' : ''}> 停用（不再顯示，舊紀錄保留）</label>` : ''}
@@ -504,9 +569,11 @@ function accSave(id, kind) {
     a.opening = num($('#xOpen').value);
   } else {
     a.kind = $('#xKind').value; a.opening = num($('#xOpen').value); a.excludeTotal = $('#xExcl').checked;
+    const cur = $('#xCur').value; if (cur === 'TWD') delete a.currency; else a.currency = cur;
   }
   if ($('#xArch')) a.archived = $('#xArch').checked;
   save(); closeSheet(); render(); toast('已儲存');
+  if (isForeign(a)) refreshFx(!S.settings.fx);
 }
 function budgetForm() {
   const cats = S.settings.categories.expense;
@@ -522,7 +589,7 @@ function buildWorkbook() {
   const typeName = { income: '收入', expense: '支出', transfer: '轉帳' };
   const add = (rows, title) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ '（無資料）': '' }]), title);
   add([...S.txns].sort((a, b) => a.date.localeCompare(b.date)).map((t) => ({ 日期: t.date, 收支: typeName[t.type], 類別: t.category || '', 項目: t.item || '', 金額: num(t.amount), 帳戶: name(t.account), 轉入帳戶: t.to ? name(t.to) : '', 備註: t.note || '' })), '交易明細');
-  add(S.accounts.map((a) => ({ 名稱: a.name, 類型: a.kind === 'card' ? '信用卡' : a.kind === 'cash' ? '現金' : '銀行', 期初: num(a.opening), 目前餘額或未繳: balance(a), 結單日: a.statementDay || '', 扣款日: a.dueDay || '', 停用: a.archived ? '是' : '' })), '帳戶');
+  add(S.accounts.map((a) => ({ 名稱: a.name, 類型: a.kind === 'card' ? '信用卡' : a.kind === 'cash' ? '現金' : '銀行', 幣別: curOf(a), 期初: num(a.opening), 目前餘額或未繳: balance(a), 結單日: a.statementDay || '', 扣款日: a.dueDay || '', 停用: a.archived ? '是' : '' })), '帳戶');
   add(S.fixed.map((f) => ({ 名稱: f.name, 金額: num(f.amount), 每月幾號: f.day, 類別: f.category, 帳戶: name(f.account), 啟用: f.active === false ? '否' : '是' })), '固定支出');
   add(S.plans.map((p) => ({ 名稱: p.name, 金額: num(p.amount), 日期: p.date, 類別: p.category, 帳戶: name(p.account), 已付: p.done ? '是' : '' })), '預計支出');
   add(S.goals.map((g) => ({ 名稱: g.name, 類型: g.type, 目標金額: num(g.target), 期限: g.deadline || '', 目前進度: goalProgress(g), 進度依據: g.linkAccount ? name(g.linkAccount) + '餘額' : '自行記錄' })), '目標');
@@ -618,18 +685,22 @@ document.addEventListener('click', (e) => {
     accSave: () => accSave(id, el.dataset.kind),
     accDel: () => { if (!confirm('刪除這個帳戶？')) return; S.accounts = S.accounts.filter((a) => a.id !== id); save(); closeSheet(); render(); },
     budgetForm,
+    fxRefresh: () => refreshFx(true),
     budgetSave: () => { document.querySelectorAll('[data-bud]').forEach((i) => { S.settings.budgets[i.dataset.bud] = num(i.value); }); save(); closeSheet(); render(); toast('已儲存'); },
     wipe: () => { if (!confirm('確定清除？沒備份的資料會永久消失。')) return; if (!confirm('再確認一次：真的要清除全部資料？')) return; S = emptyState(); save(); go('home'); },
   }[act];
   if (h) { e.preventDefault(); h(); }
 });
-document.addEventListener('change', (e) => { if (e.target.id === 'restoreFile' && e.target.files[0]) { doRestore(e.target.files[0]); e.target.value = ''; } });
+document.addEventListener('change', (e) => {
+  if ((e.target.id === 'fAccount' || e.target.id === 'fTo') && $('#fToAmtBox')) $('#fToAmtBox').classList.toggle('hidden', curOf(acc($('#fAccount').value)) === curOf(acc($('#fTo').value))); if (e.target.id === 'restoreFile' && e.target.files[0]) { doRestore(e.target.files[0]); e.target.value = ''; } });
 
 /* ---------- 啟動 ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if (new URLSearchParams(location.search).has('demo') && !S.txns.length) { S = demoState(); save(); }
 render();
+refreshFx();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFx(); });
 
 /* 示範用假資料（網址加 ?demo 才會載入，且手機上沒資料時才會） */
 function demoState() {
