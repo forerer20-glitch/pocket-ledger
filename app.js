@@ -97,8 +97,11 @@ function cardCycle(card, ref = today()) {
   return { last: lastS, next: ymd(next), due: ymd(due), owed, bill: owedAtStatement, billLeft, cycleSpend };
 }
 
+/* 預算可以把別的分類算進來，例如「其他」算進「不定期」 */
+const budgetCats = (cat) => [cat, ...((S.settings.budgetIncludes || {})[cat] || [])];
 function monthSpend(cat, mk = monthKey(today())) {
-  return S.txns.filter((t) => t.type === 'expense' && t.category === cat && monthKey(t.date) === mk).reduce((s, t) => s + num(t.amount), 0);
+  const cats = budgetCats(cat);
+  return S.txns.filter((t) => t.type === 'expense' && cats.includes(t.category) && monthKey(t.date) === mk).reduce((s, t) => s + num(t.amount), 0);
 }
 function fixedDoneThisMonth(f, mk = monthKey(today())) { return S.txns.some((t) => t.fixedId === f.id && monthKey(t.date) === mk); }
 function goalProgress(g) {
@@ -155,7 +158,7 @@ const sheetHead = (t) => `<h3>${esc(t)}<button data-act="close">✕</button></h3
 /* ---------- 首頁 ---------- */
 function viewHome() {
   const money = liveAccounts('money'), cards = liveAccounts('card');
-  const cash = money.reduce((s, a) => s + balance(a), 0);
+  const cash = money.filter((a) => !a.excludeTotal).reduce((s, a) => s + balance(a), 0);
   const owed = cards.reduce((s, a) => s + balance(a), 0);
   const up = upcoming(31);
   const due = up.reduce((s, u) => s + u.amount, 0);
@@ -174,7 +177,7 @@ function viewHome() {
     <div class="muted">扣掉卡費與要付的，可動用約 <b class="${cash - due < 0 ? 'neg' : ''}">${fmt(cash - due)}</b></div></div>`;
 
   h += `<div class="card"><h2>各帳戶餘額<small>點帳戶可對帳</small></h2>`;
-  for (const a of money) h += `<div class="row tap" data-act="account" data-id="${a.id}"><div class="l"><div class="t">${esc(a.name)}</div></div><div class="r ${balance(a) < 0 ? 'neg' : ''}">${fmt(balance(a))}</div></div>`;
+  for (const a of money) h += `<div class="row tap" data-act="account" data-id="${a.id}"><div class="l"><div class="t">${esc(a.name)}${a.excludeTotal ? '<span class="tag">不計入合計</span>' : ''}</div></div><div class="r ${balance(a) < 0 ? 'neg' : ''}">${fmt(balance(a))}</div></div>`;
   if (!money.length) h += `<div class="empty">尚未設定帳戶</div>`;
   h += `</div>`;
 
@@ -195,7 +198,7 @@ function viewHome() {
     for (const [cat, lim] of budgets) {
       const used = monthSpend(cat), pct = used / num(lim) * 100;
       const cls = pct > 100 ? 'bad' : pct >= 80 ? 'warn' : '';
-      h += `<div style="margin:6px 0 10px"><div class="row" style="border:0;padding:0"><div class="l">${esc(cat)}</div><div class="r">${fmt(used)} / ${fmt(num(lim))}　<b class="${cls === 'bad' ? 'neg' : ''}">${Math.round(pct)}%</b></div></div>
+      h += `<div style="margin:6px 0 10px"><div class="row" style="border:0;padding:0"><div class="l">${esc(cat)}${budgetCats(cat).length > 1 ? `<span class="muted">（含${esc(budgetCats(cat).slice(1).join('、'))}）</span>` : ''}</div><div class="r">${fmt(used)} / ${fmt(num(lim))}　<b class="${cls === 'bad' ? 'neg' : ''}">${Math.round(pct)}%</b></div></div>
         <div class="bar ${cls}"><i style="width:${Math.min(100, pct)}%"></i></div>
         <div class="muted">${pct > 100 ? `已超支 ${fmt(used - num(lim))}` : `還剩 ${fmt(num(lim) - used)}`}</div></div>`;
     }
@@ -460,7 +463,7 @@ function viewSettings() {
     </div><div class="card"><h2>其他</h2>
     <div class="muted" id="persistInfo">儲存狀態檢查中…</div>
     <button class="btn full danger" data-act="wipe">清除這支手機上的全部資料</button>
-    <div class="muted" style="margin-top:8px">口袋帳本 v1.0・資料 ${S.txns.length} 筆</div></div>`;
+    <div class="muted" style="margin-top:8px">口袋帳本 v1.1・資料 ${S.txns.length} 筆</div></div>`;
   setTimeout(showPersist, 0);
   return h;
 }
@@ -484,6 +487,7 @@ function accForm(id, kind) {
       <div class="muted">這一期還沒結單的刷卡，請一筆一筆用「記帳」記在這張卡上。</div>`
     : `<label class="f">類型</label><select id="xKind"><option value="bank" ${a.kind === 'bank' ? 'selected' : ''}>銀行帳戶</option><option value="cash" ${a.kind === 'cash' ? 'selected' : ''}>現金</option></select>
       <label class="f">期初餘額（開始用 APP 那天的餘額）</label><input id="xOpen" inputmode="numeric" value="${esc(a.opening)}">`}
+    ${!isCard ? `<label class="f"><input type="checkbox" id="xExcl" style="width:auto" ${a.excludeTotal ? 'checked' : ''}> 不計入帳戶合計（例如外幣帳戶）</label>` : ''}
     ${id ? `<label class="f"><input type="checkbox" id="xArch" style="width:auto" ${a.archived ? 'checked' : ''}> 停用（不再顯示，舊紀錄保留）</label>` : ''}
     <button class="btn full" data-act="accSave" data-id="${id || ''}" data-kind="${a.kind}">儲存</button>
     ${id && !S.txns.some((t) => t.account === id || t.to === id) ? `<button class="btn full danger" data-act="accDel" data-id="${id}">刪除</button>` : ''}`);
@@ -499,7 +503,7 @@ function accSave(id, kind) {
     a.payFrom = $('#xPay').value;
     a.opening = num($('#xOpen').value);
   } else {
-    a.kind = $('#xKind').value; a.opening = num($('#xOpen').value);
+    a.kind = $('#xKind').value; a.opening = num($('#xOpen').value); a.excludeTotal = $('#xExcl').checked;
   }
   if ($('#xArch')) a.archived = $('#xArch').checked;
   save(); closeSheet(); render(); toast('已儲存');
